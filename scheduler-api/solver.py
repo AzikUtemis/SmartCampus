@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Dict, List, Set, Tuple
 
@@ -32,6 +33,16 @@ DAY_NAMES = {
 }
 
 BUILDING_INDEX = {"MAIN": 0, "FIT": 1, "LIBRARY": 2}
+
+
+def _resolve_ortools_workers() -> int:
+    raw = os.environ.get("ORTOOLS_WORKERS")
+    if raw is not None:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return 2 if os.environ.get("RENDER") else 8
 
 
 def slot_to_times(slot_index: int) -> Tuple[int, int, int, int, str]:
@@ -444,9 +455,10 @@ def solve_schedule(request: SolveRequest) -> SolveResponse:
         group_track_sessions,
         add_day_slot_vars=False,
     )
+    workers = _resolve_ortools_workers()
     seed_solver = cp_model.CpSolver()
     seed_solver.parameters.max_time_in_seconds = max(2.0, min(5.0, float(request.maxTimeSeconds) * 0.3))
-    seed_solver.parameters.num_search_workers = 8
+    seed_solver.parameters.num_search_workers = workers
     seed_status = seed_solver.Solve(m_seed)
 
     if seed_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -533,7 +545,7 @@ def solve_schedule(request: SolveRequest) -> SolveResponse:
 
     solver_a = cp_model.CpSolver()
     solver_a.parameters.max_time_in_seconds = max(2.0, min(6.0, float(request.maxTimeSeconds) * 0.4))
-    solver_a.parameters.num_search_workers = 8
+    solver_a.parameters.num_search_workers = workers
     status_a = solver_a.Solve(m_time)
 
     if status_a in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -687,7 +699,7 @@ def solve_schedule(request: SolveRequest) -> SolveResponse:
     solver_b = cp_model.CpSolver()
     remaining = max(2.0, float(request.maxTimeSeconds) - (time.perf_counter() - t_start))
     solver_b.parameters.max_time_in_seconds = remaining
-    solver_b.parameters.num_search_workers = 8
+    solver_b.parameters.num_search_workers = workers
     status_b = solver_b.Solve(m_room)
     elapsed = round(time.perf_counter() - t_start, 4)
 

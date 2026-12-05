@@ -47,9 +47,15 @@ async function triggerDownload(res: Response, fallbackName: string): Promise<voi
 export const schedulerApi = {
   baseUrl: API_BASE,
 
-  async getHealth(): Promise<HealthStatus> {
-    const res = await fetch(`${API_BASE}/health`);
-    return handleJson<HealthStatus>(res);
+  async getHealth(timeoutMs = 60_000): Promise<HealthStatus> {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(`${API_BASE}/health`, { signal: controller.signal });
+      return handleJson<HealthStatus>(res);
+    } finally {
+      window.clearTimeout(timer);
+    }
   },
 
   async getRooms(): Promise<RoomItem[]> {

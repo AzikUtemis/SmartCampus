@@ -16,6 +16,7 @@ from excel_exporter import (
     export_schedule_assigned_xlsx,
 )
 from excel_parser import (
+    DEFAULT_IMPORT_DIR,
     load_rooms_catalog,
     parse_local_directory,
     parse_workbooks_from_named_bytes,
@@ -83,10 +84,18 @@ def get_rooms() -> List[RoomItem]:
 
 @app.post("/import/local", response_model=ImportResponse)
 def import_local() -> ImportResponse:
+    if not DEFAULT_IMPORT_DIR.exists() or not DEFAULT_IMPORT_DIR.is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail="В облачном режиме используйте загрузку файлов (.xlsx)",
+        )
     try:
         return parse_local_directory()
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=400,
+            detail="В облачном режиме используйте загрузку файлов (.xlsx)",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Import failed: {exc}") from exc
 

@@ -35,19 +35,34 @@ export const DashboardImportPage: React.FC<DashboardImportPageProps> = ({
 }) => {
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
+  const [checkingHealth, setCheckingHealth] = useState(true);
+  const [slowWakeup, setSlowWakeup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [savingDb, setSavingDb] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const checkHealth = async () => {
+    setCheckingHealth(true);
+    setSlowWakeup(false);
     setHealthError(null);
+    const slowTimer = window.setTimeout(() => {
+      setSlowWakeup(true);
+    }, 2500);
     try {
-      const h = await schedulerApi.getHealth();
+      const h = await schedulerApi.getHealth(60_000);
       setHealth(h);
     } catch (err) {
       setHealth(null);
-      setHealthError(err instanceof Error ? err.message : 'Нет связи с scheduler-api');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setHealthError('Превышен таймаут пробуждения API (60 сек.)');
+      } else {
+        setHealthError(err instanceof Error ? err.message : 'Нет связи с scheduler-api');
+      }
+    } finally {
+      window.clearTimeout(slowTimer);
+      setSlowWakeup(false);
+      setCheckingHealth(false);
     }
   };
 
@@ -129,6 +144,11 @@ export const DashboardImportPage: React.FC<DashboardImportPageProps> = ({
               <Activity className="w-4 h-4 text-emerald-600" />
               scheduler-api: OK ({health.roomsCount} ауд.)
             </span>
+          ) : checkingHealth ? (
+            <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold">
+              <RefreshCw className="w-4 h-4 animate-spin text-amber-600" />
+              {slowWakeup ? 'Пробуждение облачного API…' : 'Проверка scheduler-api…'}
+            </span>
           ) : (
             <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
               <AlertTriangle className="w-4 h-4" />
@@ -137,11 +157,12 @@ export const DashboardImportPage: React.FC<DashboardImportPageProps> = ({
           )}
           <button
             type="button"
+            disabled={checkingHealth}
             onClick={() => void checkHealth()}
-            className="p-2 rounded-xl border border-slate-200 bg-white text-navy-800 hover:bg-slate-50"
+            className="p-2 rounded-xl border border-slate-200 bg-white text-navy-800 hover:bg-slate-50 disabled:opacity-50"
             title="Проверить подключение"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${checkingHealth ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
