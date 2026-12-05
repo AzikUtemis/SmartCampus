@@ -1,6 +1,7 @@
 package kz.smartcampus.app.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Map
@@ -26,12 +27,31 @@ sealed class Screen(
     )
 
     data object MapBooking : Screen(
-        route = "map_booking?building={building}",
+        route = "map_booking?building={building}&floor={floor}&roomId={roomId}&dateKey={dateKey}&startHour={startHour}&duration={duration}",
         title = "Карта",
         icon = Icons.Rounded.Map
     ) {
-        fun createRoute(building: String? = null): String {
-            return if (building != null) "map_booking?building=$building" else "map_booking"
+        fun createRoute(
+            building: String? = null,
+            floor: Int? = null,
+            roomId: String? = null,
+            dateKey: String? = null,
+            startHour: Int? = null,
+            duration: Int? = null
+        ): String {
+            val params = buildList {
+                if (building != null) add("building=$building")
+                if (floor != null) add("floor=$floor")
+                if (roomId != null) add("roomId=$roomId")
+                if (dateKey != null) add("dateKey=$dateKey")
+                if (startHour != null) add("startHour=$startHour")
+                if (duration != null) add("duration=$duration")
+            }
+            return if (params.isNotEmpty()) {
+                "map_booking?${params.joinToString("&")}"
+            } else {
+                "map_booking"
+            }
         }
     }
 
@@ -39,6 +59,12 @@ sealed class Screen(
         route = "scanner",
         title = "QR-сканер",
         icon = Icons.Rounded.QrCodeScanner
+    )
+
+    data object AiChat : Screen(
+        route = "ai_chat",
+        title = "AI чат",
+        icon = Icons.Rounded.AutoAwesome
     )
 
     data object History : Screen(
@@ -54,12 +80,14 @@ sealed class Screen(
     )
 
     companion object {
-        val bottomNavItems = listOf(
-            Dashboard,
-            MapBooking,
-            Scanner,
-            History,
-            Profile
-        )
+        val bottomNavItems: List<Screen> by lazy {
+            listOf(
+                Dashboard,
+                MapBooking,
+                Scanner,
+                AiChat,
+                Profile
+            )
+        }
     }
 }

@@ -8,10 +8,10 @@
             <InsightsFilterSettings>
               <option name="connection">
                 <ConnectionSetting>
-                  <option name="appId" value="PLACEHOLDER" />
-                  <option name="mobileSdkAppId" value="" />
-                  <option name="projectId" value="" />
-                  <option name="projectNumber" value="" />
+                  <option name="appId" value="kz.smartcampus.app" />
+                  <option name="mobileSdkAppId" value="1:868198332238:android:c880599829853f1be2101f" />
+                  <option name="projectId" value="smart-campus-777" />
+                  <option name="projectNumber" value="868198332238" />
                 </ConnectionSetting>
               </option>
               <option name="signal" value="SIGNAL_UNSPECIFIED" />

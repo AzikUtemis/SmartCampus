@@ -35,6 +35,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import com.google.firebase.firestore.FirebaseFirestore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -168,29 +174,234 @@ fun AuthScreen(
     val state = remember { AuthState() }
     val scope = rememberCoroutineScope()
 
+    val auth = remember { FirebaseAuth.getInstance() }
+    val firestore = remember { FirebaseFirestore.getInstance() }
+
     fun submit() {
         val valid = if (state.mode == AuthMode.LOGIN) state.validateLogin() else state.validateRegistration()
         if (!valid) return
 
-        scope.launch {
-            state.isLoading = true
-            // Имитация сетевого запроса. TODO (Backend): удалить delay после подключения API.
-            delay(700)
+        state.isLoading = true
+        state.serverError = null
 
-            if (state.mode == AuthMode.LOGIN) {
-                // TODO (Backend): POST /auth/login { email, password }
-                //  - 200: сохранить токен (DataStore/EncryptedSharedPreferences) и получить профиль пользователя
-                //  - 401: state.serverError = "Неверная почта или пароль"
-                //  - сетевая ошибка: state.serverError = "Нет соединения с сервером"
-            } else {
-                // TODO (Backend): POST /auth/register { fullName, email, role, group, password }
-                //  - 201: сохранить токен и профиль
-                //  - 409: state.serverError = "Пользователь с такой почтой уже существует"
-                //  - Не отправлять пароль в открытом виде по HTTP (только HTTPS).
-            }
+        val email = state.email.trim().lowercase()
+        val password = state.password
 
-            state.isLoading = false
-            onAuthSuccess(state.buildUserData())
+        if (state.mode == AuthMode.LOGIN) {
+            auth.signInWithEmailAndPassword(email, password)
+                .addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        val uid = task.result?.user?.uid
+                        if (uid != null) {
+                            val userRef = firestore.collection("users").document(uid)
+                            userRef.get()
+                                .addOnSuccessListener { doc ->
+                                    val existingRoleStr = doc.getString("role") ?: UserRole.STUDENT.name
+                                    val existingIsTeacher = (doc.getBoolean("isTeacher") == true) ||
+                                            (existingRoleStr == UserRole.TEACHER.name)
+                                    val existingTeacherId = doc.getString("teacherId") ?: ""
+                                    val baseName = doc.getString("name") ?: email.substringBefore("@")
+                                    val group = doc.getString("group") ?: ""
+                                    val studentId = doc.getString("studentId") ?: "ENU-${email.substringBefore("@")}"
+
+                                    fun finishLogin(
+                                        finalName: String,
+                                        finalRole: UserRole,
+                                        finalTeacherId: String
+                                    ) {
+                                        state.isLoading = false
+                                        onAuthSuccess(
+                                            UserData(
+                                                name = finalName,
+                                                email = email,
+                                                role = finalRole,
+                                                group = group,
+                                                studentId = studentId,
+                                                teacherId = finalTeacherId
+                                            )
+                                        )
+                                    }
+
+                                    if (!doc.exists()) {
+                                        // Проверяем приглашение преподавателя перед созданием профиля
+                                        firestore.collection("teacher_invites").document(email).get()
+                                            .addOnSuccessListener { invDoc ->
+                                                val invTeacherId = invDoc.getString("teacherId")?.trim().orEmpty()
+                                                val invName = invDoc.getString("fullName")?.takeIf { it.isNotBlank() } ?: baseName
+                                                if (invDoc.exists() && invTeacherId.isNotEmpty()) {
+                                                    val teacherDoc = hashMapOf<String, Any>(
+                                                        "uid" to uid,
+                                                        "name" to invName,
+                                                        "email" to email,
+                                                        "role" to UserRole.TEACHER.name,
+                                                        "group" to "",
+                                                        "studentId" to studentId,
+                                                        "faculty" to "Факультет информационных технологий",
+                                                        "specialty" to "Кафедра ТИИ",
+                                                        "isTeacher" to true,
+                                                        "teacherId" to invTeacherId
+                                                    )
+                                                    userRef.set(teacherDoc)
+                                                        .addOnCompleteListener {
+                                                            finishLogin(invName, UserRole.TEACHER, invTeacherId)
+                                                        }
+                                                } else {
+                                                    val fallbackDoc = hashMapOf<String, Any>(
+                                                        "uid" to uid,
+                                                        "name" to baseName,
+                                                        "email" to email,
+                                                        "role" to UserRole.STUDENT.name,
+                                                        "group" to group,
+                                                        "studentId" to studentId,
+                                                        "faculty" to "Факультет информационных технологий",
+                                                        "specialty" to if (group.isNotBlank()) "Группа $group" else "Информационные системы",
+                                                        "isTeacher" to false
+                                                    )
+                                                    userRef.set(fallbackDoc)
+                                                        .addOnCompleteListener {
+                                                            finishLogin(baseName, UserRole.STUDENT, "")
+                                                        }
+                                                }
+                                            }
+                                            .addOnFailureListener {
+                                                val fallbackDoc = hashMapOf<String, Any>(
+                                                    "uid" to uid,
+                                                    "name" to baseName,
+                                                    "email" to email,
+                                                    "role" to UserRole.STUDENT.name,
+                                                    "group" to group,
+                                                    "studentId" to studentId,
+                                                    "faculty" to "Факультет информационных технологий",
+                                                    "specialty" to "Информационные системы",
+                                                    "isTeacher" to false
+                                                )
+                                                userRef.set(fallbackDoc)
+                                                    .addOnCompleteListener {
+                                                        finishLogin(baseName, UserRole.STUDENT, "")
+                                                    }
+                                            }
+                                    } else if (existingRoleStr == UserRole.STUDENT.name && !existingIsTeacher) {
+                                        // Безопасная однократная активация роли TEACHER при наличии teacher_invites/{email}
+                                        firestore.collection("teacher_invites").document(email).get()
+                                            .addOnSuccessListener { invDoc ->
+                                                val invTeacherId = invDoc.getString("teacherId")?.trim().orEmpty()
+                                                val invName = invDoc.getString("fullName")?.takeIf { it.isNotBlank() } ?: baseName
+                                                if (invDoc.exists() && invTeacherId.isNotEmpty()) {
+                                                    userRef.update(
+                                                        mapOf(
+                                                            "role" to UserRole.TEACHER.name,
+                                                            "isTeacher" to true,
+                                                            "teacherId" to invTeacherId
+                                                        )
+                                                    ).addOnSuccessListener {
+                                                        finishLogin(invName, UserRole.TEACHER, invTeacherId)
+                                                    }.addOnFailureListener {
+                                                        finishLogin(baseName, UserRole.STUDENT, "")
+                                                    }
+                                                } else {
+                                                    finishLogin(baseName, UserRole.STUDENT, "")
+                                                }
+                                            }
+                                            .addOnFailureListener {
+                                                finishLogin(baseName, UserRole.STUDENT, "")
+                                            }
+                                    } else {
+                                        val finalRole = if (existingIsTeacher) UserRole.TEACHER else UserRole.STUDENT
+                                        finishLogin(baseName, finalRole, existingTeacherId)
+                                    }
+                                }
+                                .addOnFailureListener { e ->
+                                    state.isLoading = false
+                                    state.serverError = "Профильді жүктеу қатесі / Ошибка загрузки: ${e.localizedMessage ?: "Белгісіз қате"}"
+                                }
+                        } else {
+                            state.isLoading = false
+                            state.serverError = "Сессия табылмады / Сессия не найдена"
+                        }
+                    } else {
+                        state.isLoading = false
+                        val ex = task.exception
+                        state.serverError = when (ex) {
+                            is FirebaseAuthInvalidUserException,
+                            is FirebaseAuthInvalidCredentialsException ->
+                                "Қате email немесе құпия сөз / Неверная почта или пароль"
+                            else -> ex?.localizedMessage ?: "Кіру қатесі / Ошибка авторизации"
+                        }
+                    }
+                }
+        } else {
+            val fullName = state.fullName.trim()
+            val group = state.group.trim()
+            val studentId = "ENU-${email.substringBefore("@")}"
+            val specialty = if (group.isNotBlank()) "Группа $group" else "Информационные системы"
+
+            auth.createUserWithEmailAndPassword(email, password)
+                .addOnCompleteListener { task ->
+                    if (task.isSuccessful) {
+                        val uid = task.result?.user?.uid
+                        if (uid != null) {
+                            val userRef = firestore.collection("users").document(uid)
+                            firestore.collection("teacher_invites").document(email).get()
+                                .addOnCompleteListener { invTask ->
+                                    val invDoc = if (invTask.isSuccessful) invTask.result else null
+                                    val invTeacherId = invDoc?.getString("teacherId")?.trim().orEmpty()
+                                    val hasInvite = invDoc != null && invDoc.exists() && invTeacherId.isNotEmpty()
+                                    val resolvedName = if (hasInvite) {
+                                        invDoc?.getString("fullName")?.takeIf { it.isNotBlank() } ?: fullName
+                                    } else fullName
+                                    val assignedRole = if (hasInvite) UserRole.TEACHER else UserRole.STUDENT
+
+                                    val userDoc = hashMapOf<String, Any>(
+                                        "uid" to uid,
+                                        "name" to resolvedName,
+                                        "email" to email,
+                                        "role" to assignedRole.name,
+                                        "group" to if (hasInvite) "" else group,
+                                        "studentId" to studentId,
+                                        "faculty" to "Факультет информационных технологий",
+                                        "specialty" to if (hasInvite) "Кафедра ТИИ" else specialty,
+                                        "isTeacher" to hasInvite
+                                    )
+                                    if (hasInvite) {
+                                        userDoc["teacherId"] = invTeacherId
+                                    }
+                                    userRef.set(userDoc)
+                                        .addOnSuccessListener {
+                                            state.isLoading = false
+                                            onAuthSuccess(
+                                                UserData(
+                                                    name = resolvedName,
+                                                    email = email,
+                                                    role = assignedRole,
+                                                    group = group,
+                                                    studentId = studentId,
+                                                    teacherId = if (hasInvite) invTeacherId else ""
+                                                )
+                                            )
+                                        }
+                                        .addOnFailureListener { e ->
+                                            state.isLoading = false
+                                            state.serverError = "Профильді сақтау қатесі: ${e.localizedMessage ?: "Белгісіз қате"}"
+                                        }
+                                }
+                        } else {
+                            state.isLoading = false
+                            state.serverError = "Пайдаланушы идентификаторы табылмады"
+                        }
+                    } else {
+                        state.isLoading = false
+                        val ex = task.exception
+                        state.serverError = when (ex) {
+                            is FirebaseAuthUserCollisionException ->
+                                "Бұл email тіркелген / Пользователь с такой почтой уже существует"
+                            is FirebaseAuthWeakPasswordException ->
+                                "Құпия сөз тым әлсіз (кемінде 6 таңба) / Пароль слишком простой"
+                            is FirebaseAuthInvalidCredentialsException ->
+                                "Қате format / Неверный формат данных"
+                            else -> ex?.localizedMessage ?: "Тіркелу қатесі / Ошибка регистрации"
+                        }
+                    }
+                }
         }
     }
 

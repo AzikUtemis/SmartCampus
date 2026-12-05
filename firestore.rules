@@ -1,0 +1,416 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function authEmailLower() {
+      return (isAuthenticated() && request.auth.token.email is string)
+             ? request.auth.token.email.lower()
+             : '';
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+             && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN';
+    }
+
+    function isTeacherUser() {
+      return isAuthenticated()
+             && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+             && (
+               get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isTeacher == true
+               || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'TEACHER'
+             );
+    }
+
+    function currentUserTeacherId() {
+      return (isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+             ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('teacherId', '')
+             : '';
+    }
+
+    function hasTeacherInvite() {
+      let emailLower = authEmailLower();
+      return emailLower.size() > 0
+             && exists(/databases/$(database)/documents/teacher_invites/$(emailLower))
+             && get(/databases/$(database)/documents/teacher_invites/$(emailLower)).data.email == emailLower;
+    }
+
+    function invitedTeacherId() {
+      return get(/databases/$(database)/documents/teacher_invites/$(authEmailLower())).data.teacherId;
+    }
+
+    function hasValidSlotLock(roomId, hourSlot, bookingId) {
+      let slotDoc = getAfter(/databases/$(database)/documents/room_slots/$(roomId + '_' + string(hourSlot)));
+      return slotDoc != null
+             && slotDoc.data.bookingId == bookingId
+             && slotDoc.data.userId == request.auth.uid;
+    }
+
+    function hasValidWeekLock(startAt, bookingId) {
+      let weekSlotStr = string(int((startAt + 277200000) / 604800000));
+      let weekDoc = getAfter(/databases/$(database)/documents/room_slots/$('WEEK_' + request.auth.uid + '_' + weekSlotStr));
+      return weekDoc != null
+             && weekDoc.data.bookingId == bookingId
+             && weekDoc.data.userId == request.auth.uid;
+    }
+
+    function areSlotsFreed(roomId, startAt, bookingHours, userId) {
+      let startHourSlot = int(startAt / 3600000);
+      let weekSlotStr = string(int((startAt + 277200000) / 604800000));
+      return !existsAfter(/databases/$(database)/documents/room_slots/$(roomId + '_' + string(startHourSlot)))
+             && (bookingHours < 2 || !existsAfter(/databases/$(database)/documents/room_slots/$(roomId + '_' + string(startHourSlot + 1))))
+             && (bookingHours < 3 || !existsAfter(/databases/$(database)/documents/room_slots/$(roomId + '_' + string(startHourSlot + 2))))
+             && (isTeacherUser() || !existsAfter(/databases/$(database)/documents/room_slots/$('WEEK_' + userId + '_' + weekSlotStr)));
+    }
+
+    function isValidWeekSlot(slotId, b) {
+      let expectedWeekSlot = int((b.startAt + 277200000) / 604800000);
+      return request.resource.data.get('weekSlot', -1) == expectedWeekSlot
+             && request.resource.data.get('slotId', '') == slotId
+             && slotId == ('WEEK_' + request.auth.uid + '_' + string(expectedWeekSlot));
+    }
+
+    function isValidHourSlot(slotId, b) {
+      let startHourSlot = int(b.startAt / 3600000);
+      let hourSlot = request.resource.data.get('hourSlot', -1);
+      return request.resource.data.get('roomId', '') == b.roomId
+             && request.resource.data.get('slotId', '') == slotId
+             && hourSlot is int
+             && hourSlot >= startHourSlot
+             && hourSlot < (startHourSlot + b.duration)
+             && slotId == (b.roomId + '_' + string(hourSlot))
+             && request.resource.data.get('startAt', -1) == (hourSlot * 3600000)
+             && request.resource.data.get('endAt', -1) == ((hourSlot + 1) * 3600000);
+    }
+
+    function canonicalRoomCapacity(building, roomId, roomNumber, floor) {
+      let numOffset = (roomNumber is int && floor is int) ? (roomNumber - (floor * 100)) : -1;
+      return (building == 'MAIN' && floor >= 1 && floor <= 4 && numOffset >= 1 && numOffset <= 12 && roomId == ('MAIN-' + string(roomNumber)))
+             ? ((numOffset % 2 == 1) ? (30 + (roomNumber % 5) * 10) : (24 + (roomNumber % 6) * 6))
+             : (building == 'FIT' && floor >= 1 && floor <= 7 && numOffset >= 1 && numOffset <= 12 && roomId == ('FIT-' + string(roomNumber)))
+               ? ((numOffset <= 6) ? 28 : 36)
+               : (building == 'LIBRARY' && floor >= 1 && floor <= 3 && numOffset >= 1 && numOffset <= 6 && roomId == ('LIB-' + string(roomNumber)))
+                 ? ((numOffset % 2 == 1) ? 50 : 24)
+                 : -1;
+    }
+
+    function resolvedRoomCapacity(b) {
+      let canonicalCap = canonicalRoomCapacity(
+        b.get('building', ''),
+        b.get('roomId', ''),
+        b.get('roomNumber', -1),
+        b.get('floor', -1)
+      );
+      let roomPath = /databases/$(database)/documents/rooms/$(b.get('roomId', ''));
+      return (canonicalCap < 2)
+             ? -1
+             : exists(roomPath)
+               ? ((get(roomPath).data.get('capacity', -1) == canonicalCap) ? canonicalCap : -1)
+               : canonicalCap;
+    }
+
+    function isValidRoomCatalogDoc(roomId) {
+      let expectedCap = canonicalRoomCapacity(
+        request.resource.data.get('building', ''),
+        roomId,
+        request.resource.data.get('number', -1),
+        request.resource.data.get('floor', -1)
+      );
+      return request.resource.data.get('roomId', '') == roomId
+             && expectedCap >= 2
+             && request.resource.data.get('capacity', -1) == expectedCap;
+    }
+
+    function isValidOpenBookingParticipantUpdate() {
+      let oldParticipants = resource.data.get('participantIds', []);
+      let newParticipants = request.resource.data.get('participantIds', []);
+      let docCap = resource.data.get('maxCapacity', 0);
+      let verifiedCap = resolvedRoomCapacity(resource.data);
+      return resource.data.userId != request.auth.uid
+             && resource.data.status == 'ACTIVE'
+             && resource.data.get('mode', 'PERSONAL') == 'OPEN'
+             && resource.data.endAt > request.time.toMillis()
+             && docCap is int
+             && verifiedCap >= 2
+             && docCap == verifiedCap
+             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantIds'])
+             && oldParticipants is list
+             && newParticipants is list
+             && (
+               (
+                 !(request.auth.uid in oldParticipants)
+                 && newParticipants == oldParticipants.concat([request.auth.uid])
+                 && (newParticipants.size() + 1) <= verifiedCap
+               )
+               || (
+                 (request.auth.uid in oldParticipants)
+                 && newParticipants == oldParticipants.removeAll([request.auth.uid])
+                 && newParticipants.size() == oldParticipants.size() - 1
+               )
+             );
+    }
+
+    function isValidSlotCreate(slotId) {
+      let bookingDoc = getAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId));
+      return bookingDoc != null
+             && bookingDoc.data.userId == request.auth.uid
+             && bookingDoc.data.status == 'ACTIVE'
+             && (
+               (slotId.matches('^WEEK_.*') && !isTeacherUser() && isValidWeekSlot(slotId, bookingDoc.data))
+               || (!slotId.matches('^WEEK_.*') && isValidHourSlot(slotId, bookingDoc.data))
+             );
+    }
+
+    function isValidSlotDelete() {
+      let bookingDoc = getAfter(/databases/$(database)/documents/bookings/$(resource.data.bookingId));
+      return bookingDoc != null
+             && bookingDoc.data.status == 'CANCELLED';
+    }
+
+    // 1. Правила безопасности для коллекции профилей пользователей
+    match /users/{userId} {
+      // Чтение профиля разрешено владельцу аккаунта или ADMIN
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+
+      // Создание профиля:
+      // - Обычный пользователь создаёт только STUDENT (isTeacher == false)
+      // - При наличии действующего инвайта teacher_invites/{email} возможна однократная привязка TEACHER с тем же teacherId
+      allow create: if isAuthenticated()
+                    && request.auth.uid == userId
+                    && request.resource.data.uid == userId
+                    && (
+                      (
+                        request.resource.data.role == 'STUDENT'
+                        && request.resource.data.isTeacher == false
+                      )
+                      || (
+                        hasTeacherInvite()
+                        && request.resource.data.role == 'TEACHER'
+                        && request.resource.data.isTeacher == true
+                        && request.resource.data.teacherId is string
+                        && request.resource.data.teacherId.size() > 0
+                        && request.resource.data.teacherId == invitedTeacherId()
+                      )
+                    );
+
+      // Обновление профиля:
+      // - Владелец может обновлять профиль без изменения роли/UID/teacherId
+      // - Или один раз активировать роль TEACHER по инвайту из статуса STUDENT
+      allow update: if isAuthenticated()
+                    && request.auth.uid == userId
+                    && request.resource.data.uid == resource.data.uid
+                    && (
+                      (
+                        request.resource.data.role == resource.data.role
+                        && request.resource.data.isTeacher == resource.data.isTeacher
+                        && request.resource.data.get('teacherId', '') == resource.data.get('teacherId', '')
+                      )
+                      || (
+                        resource.data.role == 'STUDENT'
+                        && resource.data.get('isTeacher', false) == false
+                        && hasTeacherInvite()
+                        && request.resource.data.role == 'TEACHER'
+                        && request.resource.data.isTeacher == true
+                        && request.resource.data.teacherId is string
+                        && request.resource.data.teacherId.size() > 0
+                        && request.resource.data.teacherId == invitedTeacherId()
+                      )
+                    );
+
+      // Удаление профиля из клиентского приложения запрещено
+      allow delete: if false;
+    }
+
+    // 2. Справочник аудиторий кампуса (rooms/{roomId})
+    match /rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // 3. Правила безопасности для коллекции бронирований аудиторий
+    match /bookings/{bookingId} {
+      // Чтение разрешено авторизованным пользователям для синхронизации занятости аудиторий в реальном времени
+      allow read: if isAuthenticated();
+
+      // Создание бронирования:
+      // - Только для собственного UID (userId == request.auth.uid)
+      // - Начальный статус строго 'ACTIVE'
+      // - Поддержка режимов 'PERSONAL' (Жеке бронь) и 'OPEN' (Ашық бронь) с обратной совместимостью
+      // - Для 'OPEN' вместимость maxCapacity строго проверяется против достоверного источника (rooms/{roomId} и эталона SampleData)
+      // - Бронирование в прошлом запрещено (startAt > request.time.toMillis())
+      // - Выравнивание по часовым слотам в часовом поясе Asia/Astana (UTC+5)
+      // - Лимит длительности: студент — строго 1 час (60 мин), преподаватель — от 1 до 3 часов (до 180 мин)
+      // - Атомарная проверка наличия слотов блокировки в room_slots для всех часов интервала и недельного лимита студента
+      allow create: if isAuthenticated()
+                    && request.resource.data.id == bookingId
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.status == 'ACTIVE'
+                    && request.resource.data.get('mode', 'PERSONAL') in ['PERSONAL', 'OPEN']
+                    && request.resource.data.get('participantIds', []) is list
+                    && request.resource.data.get('participantIds', []).size() == 0
+                    && request.resource.data.get('maxCapacity', 0) is int
+                    && (
+                      (
+                        request.resource.data.get('mode', 'PERSONAL') == 'PERSONAL'
+                        && request.resource.data.get('maxCapacity', 0) >= 0
+                      )
+                      || (
+                        request.resource.data.get('mode', 'PERSONAL') == 'OPEN'
+                        && request.resource.data.get('maxCapacity', 0) >= 2
+                        && request.resource.data.get('maxCapacity', 0) == resolvedRoomCapacity(request.resource.data)
+                      )
+                    )
+                    && request.resource.data.roomId is string
+                    && request.resource.data.roomId.size() > 0
+                    && request.resource.data.dateKey is string
+                    && request.resource.data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+                    && request.resource.data.startHour is int
+                    && request.resource.data.startHour >= 8
+                    && request.resource.data.startHour <= 19
+                    && request.resource.data.duration is int
+                    && (request.resource.data.startHour + request.resource.data.duration) <= 22
+                    && request.resource.data.startAt is int
+                    && request.resource.data.endAt is int
+                    && request.resource.data.createdAt is int
+                    && request.resource.data.startAt > request.time.toMillis()
+                    && request.resource.data.startAt % 3600000 == 0
+                    && (int((request.resource.data.startAt + 18000000) / 3600000) % 24) == request.resource.data.startHour
+                    && (request.resource.data.endAt - request.resource.data.startAt) == (request.resource.data.duration * 3600000)
+                    && (
+                      (isTeacherUser() && request.resource.data.duration >= 1 && request.resource.data.duration <= 3)
+                      || (!isTeacherUser() && request.resource.data.duration == 1)
+                    )
+                    && hasValidSlotLock(request.resource.data.roomId, int(request.resource.data.startAt / 3600000), bookingId)
+                    && (request.resource.data.duration < 2 || hasValidSlotLock(request.resource.data.roomId, int(request.resource.data.startAt / 3600000) + 1, bookingId))
+                    && (request.resource.data.duration < 3 || hasValidSlotLock(request.resource.data.roomId, int(request.resource.data.startAt / 3600000) + 2, bookingId))
+                    && (
+                      isTeacherUser()
+                      || hasValidWeekLock(request.resource.data.startAt, bookingId)
+                    );
+
+      // Обновление бронирования:
+      // 1) Владелец собственной брони: отмена будущей брони (с атомарным освобождением всех слотов areSlotsFreed)
+      //    или фиксация QR check-in / check-out без изменения параметров, режима, вместимости и списка участников.
+      // 2) Авторизованный участник (не владелец): атомарное присоединение или выход из активной открытой брони (OPEN)
+      //    с проверкой достоверной вместимости и неизменности всех остальных полей.
+      allow update: if isAuthenticated()
+                    && (
+                      (
+                        resource.data.userId == request.auth.uid
+                        && request.resource.data.id == resource.data.id
+                        && request.resource.data.userId == resource.data.userId
+                        && request.resource.data.roomId == resource.data.roomId
+                        && request.resource.data.dateKey == resource.data.dateKey
+                        && request.resource.data.startHour == resource.data.startHour
+                        && request.resource.data.duration == resource.data.duration
+                        && request.resource.data.startAt == resource.data.startAt
+                        && request.resource.data.endAt == resource.data.endAt
+                        && request.resource.data.createdAt == resource.data.createdAt
+                        && request.resource.data.get('mode', 'PERSONAL') == resource.data.get('mode', 'PERSONAL')
+                        && request.resource.data.get('maxCapacity', 0) == resource.data.get('maxCapacity', 0)
+                        && request.resource.data.get('participantIds', []) == resource.data.get('participantIds', [])
+                        && (
+                          (
+                            resource.data.status == 'ACTIVE'
+                            && request.resource.data.status == 'CANCELLED'
+                            && resource.data.startAt > request.time.toMillis()
+                            && areSlotsFreed(resource.data.roomId, resource.data.startAt, resource.data.duration, resource.data.userId)
+                          )
+                          || (resource.data.status == 'ACTIVE' && request.resource.data.status in ['IN_PROGRESS', 'COMPLETED'])
+                          || (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'COMPLETED')
+                        )
+                      )
+                      || isValidOpenBookingParticipantUpdate()
+                    );
+
+      // Удаление бронирований из истории запрещено
+      allow delete: if false;
+    }
+
+    // 4. Атомарные слоты блокировки аудиторий и недельной квоты студента
+    match /room_slots/{slotId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated()
+                    && request.resource.data.userId == request.auth.uid
+                    && request.resource.data.bookingId is string
+                    && request.resource.data.createdAt is int
+                    && isValidSlotCreate(slotId);
+
+      allow update: if false;
+
+      allow delete: if isAuthenticated()
+                    && resource.data.userId == request.auth.uid
+                    && isValidSlotDelete();
+    }
+
+    // 5. Состав ППС кафедры (staff/{teacherId})
+    match /staff/{teacherId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // 6. Педагогическая нагрузка (teaching_loads/{loadId})
+    match /teaching_loads/{loadId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // 7. Опубликованное постоянное расписание (permanent_schedules/{slotId})
+    match /permanent_schedules/{slotId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    // 8. Приглашения преподавателей (teacher_invites/{email})
+    match /teacher_invites/{email} {
+      allow read: if isAdmin()
+                  || (isAuthenticated() && authEmailLower() == email.lower());
+      allow write: if isAdmin();
+    }
+
+    // 9. Согласование педнагрузки преподавателями (workload_acknowledgments/{docId})
+    match /workload_acknowledgments/{docId} {
+      allow read: if isAdmin()
+                  || (
+                    isTeacherUser()
+                    && currentUserTeacherId().size() > 0
+                    && (
+                      docId == currentUserTeacherId()
+                      || (resource != null && resource.data.teacherId == currentUserTeacherId())
+                    )
+                  );
+
+      allow create: if isAdmin()
+                    || (
+                      isTeacherUser()
+                      && currentUserTeacherId().size() > 0
+                      && request.resource.data.teacherId == currentUserTeacherId()
+                      && request.resource.data.status in ['CONFIRMED', 'CHANGE_REQUESTED']
+                      && request.resource.data.get('comment', '') is string
+                    );
+
+      allow update: if isAdmin()
+                    || (
+                      isTeacherUser()
+                      && currentUserTeacherId().size() > 0
+                      && resource.data.teacherId == currentUserTeacherId()
+                      && request.resource.data.teacherId == currentUserTeacherId()
+                      && request.resource.data.status in ['CONFIRMED', 'CHANGE_REQUESTED']
+                      && request.resource.data.get('comment', '') is string
+                    );
+
+      allow delete: if isAdmin();
+    }
+
+    // Запрет доступа ко всем остальным коллекциям по умолчанию
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

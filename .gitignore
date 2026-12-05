@@ -13,3 +13,10 @@
 .externalNativeBuild
 .cxx
 local.properties
+scheduler-api/.venv/
+scheduler-api/__pycache__/
+scheduler-api/data_import/
+scheduler-api/output/
+admin-web/node_modules/
+admin-web/dist/
+admin-web/.env.local

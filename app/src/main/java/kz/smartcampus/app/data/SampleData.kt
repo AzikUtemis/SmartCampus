@@ -81,11 +81,7 @@ object SampleData {
                             computers = if (type == RoomType.COMPUTER_LAB) 25 else 0,
                             sockets = 12 + (num % 4) * 4,
                             extensions = 2 + (num % 3),
-                            scheduledHours = when (num % 3) {
-                                0 -> setOf(9, 10, 14)
-                                1 -> setOf(11, 12, 16)
-                                else -> setOf(8, 13, 17)
-                            },
+                            scheduledHours = emptySet(),
                             photos = getPhotosForType(type),
                             bounds = RoomBounds(
                                 x = startX + idx * (topWidth + topSpacing),
@@ -117,7 +113,7 @@ object SampleData {
                             computers = if (type == RoomType.COMPUTER_LAB) 20 else 0,
                             sockets = 10 + (num % 5) * 4,
                             extensions = 3,
-                            scheduledHours = setOf(10, 11, 15),
+                            scheduledHours = emptySet(),
                             photos = getPhotosForType(type),
                             bounds = RoomBounds(
                                 x = startX + idx * (topWidth + topSpacing),
@@ -150,12 +146,7 @@ object SampleData {
                             computers = 26,
                             sockets = 32,
                             extensions = 4,
-                            scheduledHours = when (num % 4) {
-                                0 -> setOf(9, 13, 14)
-                                1 -> setOf(10, 11)
-                                2 -> setOf(14, 15, 16)
-                                else -> setOf(8, 12)
-                            },
+                            scheduledHours = emptySet(),
                             photos = getPhotosForType(type),
                             bounds = RoomBounds(
                                 x = startX + idx * (topWidth + topSpacing),
@@ -186,7 +177,7 @@ object SampleData {
                             computers = if (type == RoomType.COMPUTER_LAB) 30 else 0,
                             sockets = 24,
                             extensions = 2,
-                            scheduledHours = setOf(9, 12, 16),
+                            scheduledHours = emptySet(),
                             photos = getPhotosForType(type),
                             bounds = RoomBounds(
                                 x = startX + idx * (topWidth + topSpacing),
@@ -221,7 +212,7 @@ object SampleData {
                             computers = if (type == RoomType.COMPUTER_LAB) 20 else 4,
                             sockets = 40,
                             extensions = 6,
-                            scheduledHours = setOf(14, 15),
+                            scheduledHours = emptySet(),
                             photos = getPhotosForType(type),
                             bounds = bounds
                         )
@@ -232,6 +223,156 @@ object SampleData {
 
         return rooms
     }
+
+    /**
+     * Единый достоверный справочник всех аудиторий кампуса со стабильными roomId и вместимостью (seats).
+     */
+    val allRoomsById: Map<String, Room> by lazy {
+        BuildingType.values().flatMap { building ->
+            (1..building.floors).flatMap { floor ->
+                getRoomsFor(building, floor)
+            }
+        }.associateBy { it.id }
+    }
+
+    fun getRoomById(roomId: String): Room? = allRoomsById[roomId]
+
+    /**
+     * Безопасное слияние эталонного каталога SampleData с коллекцией rooms/{roomId} из Firestore:
+     * - Обновляет флаг isActive (например, кабинет на ремонте), оснащение и тип;
+     * - Подхватывает новые аудитории, добавленные через веб-админку (например, FIT-113 и FIT-414),
+     *   автоматически размещая их на чертеже соответствующего этажа без наложения.
+     */
+    fun mergeWithFirestoreRooms(overrides: Map<String, FirestoreRoomOverride>): Map<String, Room> {
+        if (overrides.isEmpty()) return allRoomsById
+
+        val merged = LinkedHashMap<String, Room>(allRoomsById.size + overrides.size)
+        allRoomsById.forEach { (id, baseRoom) ->
+            val ov = overrides[id]
+            if (ov != null) {
+                merged[id] = baseRoom.copy(
+                    seats = if (ov.capacity > 0) ov.capacity else baseRoom.seats,
+                    computers = ov.pcsCount.coerceAtLeast(0),
+                    hasProjector = ov.hasProjector,
+                    type = ov.type,
+                    isActive = ov.isActive
+                )
+            } else {
+                merged[id] = baseRoom
+            }
+        }
+
+        // Добавляем новые кабинеты из Firestore (например FIT-113, FIT-414)
+        overrides.forEach { (id, ov) ->
+            if (!merged.containsKey(id)) {
+                val clampedFloor = ov.floor.coerceIn(1, ov.building.floors)
+                merged[id] = Room(
+                    id = id,
+                    number = ov.number,
+                    building = ov.building,
+                    floor = clampedFloor,
+                    type = ov.type,
+                    seats = ov.capacity.coerceAtLeast(1),
+                    computers = ov.pcsCount.coerceAtLeast(0),
+                    sockets = if (ov.pcsCount > 0) 28 else 16,
+                    extensions = if (ov.pcsCount > 0) 4 else 2,
+                    hasProjector = ov.hasProjector,
+                    hasAirConditioning = true,
+                    isActive = ov.isActive,
+                    scheduledHours = emptySet(),
+                    photos = getPhotosForType(ov.type),
+                    bounds = RoomBounds(x = 50f, y = 50f, width = 130f, height = 180f)
+                )
+            }
+        }
+
+        // Пересчитываем координаты этажей, куда добавлены новые кабинеты (чтобы не было наложений на Canvas)
+        BuildingType.values().forEach { bld ->
+            for (fl in 1..bld.floors) {
+                val floorRooms = merged.values
+                    .filter { it.building == bld && it.floor == fl }
+                    .sortedBy { it.number }
+                val baseCount = if (bld == BuildingType.LIBRARY) 6 else 12
+                if (floorRooms.size > baseCount) {
+                    val topCount = (floorRooms.size + 1) / 2
+                    val topRooms = floorRooms.take(topCount)
+                    val bottomRooms = floorRooms.drop(topCount)
+                    val usableWidth = 915f
+                    val spacing = 12f
+
+                    if (topRooms.isNotEmpty()) {
+                        val w = ((usableWidth - spacing * (topRooms.size - 1)) / topRooms.size).coerceAtLeast(80f)
+                        topRooms.forEachIndexed { idx, r ->
+                            merged[r.id] = r.copy(
+                                bounds = RoomBounds(
+                                    x = 50f + idx * (w + spacing),
+                                    y = 50f,
+                                    width = w,
+                                    height = 180f
+                                )
+                            )
+                        }
+                    }
+                    if (bottomRooms.isNotEmpty()) {
+                        val w = ((usableWidth - spacing * (bottomRooms.size - 1)) / bottomRooms.size).coerceAtLeast(80f)
+                        bottomRooms.forEachIndexed { idx, r ->
+                            merged[r.id] = r.copy(
+                                bounds = RoomBounds(
+                                    x = 50f + idx * (w + spacing),
+                                    y = 350f,
+                                    width = w,
+                                    height = 180f
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return merged
+    }
+
+    fun getMergedRoomsFor(
+        building: BuildingType,
+        floor: Int,
+        mergedRoomsById: Map<String, Room>
+    ): List<Room> {
+        if (mergedRoomsById.isEmpty()) return getRoomsFor(building, floor)
+        return mergedRoomsById.values
+            .filter { it.building == building && it.floor == floor }
+            .sortedBy { it.number }
+    }
+
+    /**
+     * Возвращает проверенную эталонную вместимость аудитории по её roomId.
+     * Если передано значение из защищённого документа rooms/{roomId} или брони,
+     * проверяет его согласованность с эталоном. При несовпадении или отсутствии данных возвращает 0.
+     */
+    fun getVerifiedCapacity(roomId: String, externalCapacity: Int? = null): Int {
+        val canonicalSeats = allRoomsById[roomId]?.seats ?: return 0
+        if (canonicalSeats <= 0) return 0
+        if (externalCapacity != null) {
+            return if (externalCapacity == canonicalSeats) canonicalSeats else 0
+        }
+        return canonicalSeats
+    }
+
+    /**
+     * Формирует эталонные данные для однократного заполнения защищённой коллекции rooms/{roomId}.
+     * Запись в Firestore разрешена только преподавателю/администратору (студентам запись закрыта в firestore.rules).
+     */
+    fun buildCanonicalRoomsPayload(): Map<String, Map<String, Any>> =
+        allRoomsById.mapValues { (_, room) ->
+            mapOf(
+                "roomId" to room.id,
+                "number" to room.number,
+                "building" to room.building.name,
+                "floor" to room.floor,
+                "type" to room.type.name,
+                "capacity" to room.seats
+            )
+        }
 
     val sampleActiveBookings = listOf(
         Booking(

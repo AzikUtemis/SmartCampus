@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,13 +33,23 @@ import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.RateReview
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,9 +61,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kz.smartcampus.app.data.Booking
+import kz.smartcampus.app.data.BookingMode
+import kz.smartcampus.app.data.BookingTimeUtils
 import kz.smartcampus.app.data.BuildingType
+import kz.smartcampus.app.data.PermanentScheduleSlot
 import kz.smartcampus.app.data.SampleData
+import kz.smartcampus.app.data.StaffWorkloadSummary
 import kz.smartcampus.app.data.StudentProfile
+import kz.smartcampus.app.data.TeachingLoadItem
+import kz.smartcampus.app.data.WorkloadAcknowledgmentDoc
 import kz.smartcampus.app.data.getInitials
 import kz.smartcampus.app.ui.components.GlassCard
 import kz.smartcampus.app.ui.theme.Gold950
@@ -63,6 +80,15 @@ import kz.smartcampus.app.ui.theme.SmartCampusTheme
 fun DashboardScreen(
     student: StudentProfile,
     activeBookings: List<Booking>,
+    currentUserId: String? = null,
+    currentTimeMs: Long = kz.smartcampus.app.data.BookingTimeUtils.nowMillis(),
+    freeRoomsCountNow: Int = 38,
+    teacherSchedules: List<PermanentScheduleSlot> = emptyList(),
+    teacherStaffSummary: StaffWorkloadSummary? = null,
+    teacherLoads: List<TeachingLoadItem> = emptyList(),
+    teacherAcknowledgment: WorkloadAcknowledgmentDoc? = null,
+    onOpenScheduledSlotOnMap: (PermanentScheduleSlot) -> Unit = {},
+    onSubmitWorkloadAck: (status: String, comment: String) -> Unit = { _, _ -> },
     onSelectBuilding: (BuildingType) -> Unit,
     onNavigateToScanner: () -> Unit,
     onNavigateToHistory: () -> Unit
@@ -77,7 +103,7 @@ fun DashboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
-            .padding(bottom = 90.dp)
+            .padding(bottom = 16.dp)
     ) {
         // -------------------------------------------------------------------
         // 1. Шапка с профилем студента
@@ -176,6 +202,8 @@ fun DashboardScreen(
             if (nextBooking != null) {
                 ActiveBookingCard(
                     booking = nextBooking,
+                    currentUserId = currentUserId,
+                    currentTimeMs = currentTimeMs,
                     onOpenQr = onNavigateToScanner
                 )
             } else {
@@ -196,7 +224,7 @@ fun DashboardScreen(
         ) {
             StatCard(
                 title = "Свободно комнат",
-                value = "38",
+                value = "$freeRoomsCountNow",
                 subtitle = "на всех этажах",
                 modifier = Modifier.weight(1f)
             )
@@ -212,6 +240,22 @@ fun DashboardScreen(
                 subtitle = "в этом месяце",
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        if (student.isTeacher) {
+            Spacer(modifier = Modifier.height(22.dp))
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                TeacherWorkloadAndScheduleSection(
+                    student = student,
+                    schedules = teacherSchedules,
+                    staffSummary = teacherStaffSummary,
+                    loads = teacherLoads,
+                    acknowledgment = teacherAcknowledgment,
+                    currentTimeMs = currentTimeMs,
+                    onOpenScheduledSlotOnMap = onOpenScheduledSlotOnMap,
+                    onSubmitWorkloadAck = onSubmitWorkloadAck
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(26.dp))
@@ -304,10 +348,27 @@ fun DashboardScreen(
 @Composable
 private fun ActiveBookingCard(
     booking: Booking,
+    currentUserId: String? = null,
+    currentTimeMs: Long = kz.smartcampus.app.data.BookingTimeUtils.nowMillis(),
     onOpenQr: () -> Unit
 ) {
     val ext = SmartCampusTheme.extendedColors
     val isDark = SmartCampusTheme.isDark
+
+    val isExpired = booking.isExpired(currentTimeMs)
+    val isCurrent = booking.isCurrent(currentTimeMs)
+    val isParticipant = currentUserId != null && booking.userId != currentUserId && booking.isParticipant(currentUserId)
+
+    val statusColor = when {
+        isExpired -> Color(0xFFF59E0B)
+        isCurrent -> ext.gold
+        else -> ext.statusFree
+    }
+    val statusText = when {
+        isExpired -> "ВРЕМЯ ИСТЕКЛО"
+        isCurrent -> "ИДЕТ СЕЙЧАС"
+        else -> "БРОНЬ АКТИВНА"
+    }
 
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
@@ -326,36 +387,60 @@ private fun ActiveBookingCard(
                         radius = 450f
                     )
                 )
-                .padding(20.dp)
+                .padding(18.dp)
         ) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // Статус и режим бронирования
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Статус
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(ext.statusFree.copy(alpha = 0.18f))
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Box(
+                        // Основной статус
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(ext.statusFree)
-                        )
-                        Text(
-                            text = "БРОНЬ АКТИВНА",
-                            color = ext.statusFree,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.5.sp
-                        )
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(statusColor.copy(alpha = 0.18f))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(statusColor)
+                            )
+                            Text(
+                                text = statusText,
+                                color = statusColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.5.sp
+                            )
+                        }
+
+                        // Бейдж открытой брони или участия
+                        if (booking.mode == BookingMode.OPEN) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(Color(0x26F59E0B))
+                                    .border(1.dp, Color(0x66F59E0B), RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = if (isParticipant) "Ашық • Участник" else "Ашық бронь",
+                                    color = Color(0xFFF59E0B),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
 
                     Text(
@@ -365,8 +450,6 @@ private fun ActiveBookingCard(
                         fontWeight = FontWeight.Medium
                     )
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
 
                 // Номер аудитории и корпус
                 Row(
@@ -378,40 +461,38 @@ private fun ActiveBookingCard(
                         Text(
                             text = "Кабинет ${booking.roomNumber}",
                             color = ext.textPrimary,
-                            fontSize = 24.sp,
+                            fontSize = 22.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "${booking.building.shortTitle} • ${booking.floor} этаж • ${booking.roomType.badge}",
                             color = ext.gold,
-                            fontSize = 13.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
 
-                    // Время
+                    // Время слота
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = booking.timeSlotLabel,
                             color = ext.textPrimary,
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
                             text = "${booking.duration} часа",
                             color = ext.textSecondary,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
-
-                // Кнопка быстрого перехода к QR
+                // Кнопка перехода к QR
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
                             Brush.horizontalGradient(
                                 listOf(
@@ -420,9 +501,9 @@ private fun ActiveBookingCard(
                                 )
                             )
                         )
-                        .border(1.dp, ext.gold.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenQr)
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .border(1.dp, ext.gold.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        .clickable(enabled = !isExpired, onClick = onOpenQr)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -431,24 +512,26 @@ private fun ActiveBookingCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.QrCode,
+                            imageVector = if (isExpired) Icons.Rounded.AccessTime else Icons.Rounded.QrCode,
                             contentDescription = null,
                             tint = ext.gold,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "QR-ключ для двери: ${booking.qrCode}",
+                            text = if (isExpired) "Время бронирования истекло" else "QR-ключ для двери: ${booking.qrCode}",
                             color = ext.textPrimary,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Icon(
-                        imageVector = Icons.Rounded.ArrowForward,
-                        contentDescription = null,
-                        tint = ext.gold,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    if (!isExpired) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = ext.gold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -701,6 +784,520 @@ private fun QuickActionItem(
                 fontSize = 11.sp,
                 lineHeight = 13.sp
             )
+        }
+    }
+}
+
+@Composable
+private fun TeacherWorkloadAndScheduleSection(
+    student: StudentProfile,
+    schedules: List<PermanentScheduleSlot>,
+    staffSummary: StaffWorkloadSummary?,
+    loads: List<TeachingLoadItem>,
+    acknowledgment: WorkloadAcknowledgmentDoc?,
+    currentTimeMs: Long,
+    onOpenScheduledSlotOnMap: (PermanentScheduleSlot) -> Unit,
+    onSubmitWorkloadAck: (status: String, comment: String) -> Unit
+) {
+    val ext = SmartCampusTheme.extendedColors
+    val isDark = SmartCampusTheme.isDark
+
+    val defaultSem = remember(currentTimeMs) { BookingTimeUtils.resolveDefaultSemester(currentTimeMs) }
+    var selectedSem by remember(defaultSem) { mutableIntStateOf(defaultSem) }
+    val hasBothSemesters = schedules.any { it.semester == 1 } && schedules.any { it.semester == 2 }
+
+    val displayedSchedules = remember(schedules, selectedSem, hasBothSemesters) {
+        val semFiltered = if (hasBothSemesters) {
+            schedules.filter { it.semester == selectedSem }
+        } else {
+            schedules
+        }
+        semFiltered.sortedWith(compareBy<PermanentScheduleSlot> { it.dayOfWeek }.thenBy { it.slotIndex })
+    }
+
+    var showCommentField by remember { mutableStateOf(false) }
+    var commentDraft by remember(acknowledgment?.comment) {
+        mutableStateOf(acknowledgment?.comment ?: "")
+    }
+    var localAckMessage by remember { mutableStateOf<String?>(null) }
+
+    val teacherDisplayName = staffSummary?.fullName?.takeIf { it.isNotBlank() } ?: student.name
+    val computedLoadsCredits = remember(loads, teacherDisplayName) {
+        loads.sumOf { item ->
+            item.teacherAllocations[teacherDisplayName]
+                ?: item.teacherAllocations.entries
+                    .firstOrNull { it.key.equals(teacherDisplayName, ignoreCase = true) }
+                    ?.value
+                ?: 0.0
+        }
+    }
+
+    val totalCredits = staffSummary?.totalCredits?.takeIf { it > 0.0 } ?: computedLoadsCredits
+    val fteVal = staffSummary?.fte ?: 1.0
+    val autumnCredits = staffSummary?.autumnTotal ?: 0.0
+    val springCredits = staffSummary?.springTotal ?: 0.0
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        elevation = 8.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Заголовок блока
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.School,
+                        contentDescription = null,
+                        tint = ext.gold,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Мои занятия и нагрузка",
+                            color = ext.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = staffSummary?.position?.takeIf { it.isNotBlank() } ?: "Кабинет преподавателя",
+                            color = ext.gold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                if (hasBothSemesters) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isDark) Color(0x331E3A70) else Color(0xFFEEF2F8))
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        listOf(1, 2).forEach { sem ->
+                            val isSel = selectedSem == sem
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 54.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSel) ext.gold else Color.Transparent)
+                                    .clickable { selectedSem = sem }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "$sem сем.",
+                                    color = if (isSel) Gold950 else ext.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Краткая сводка кредитов из staff / teaching_loads
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MiniMetricChip(
+                    label = "Ставка",
+                    value = String.format(java.util.Locale.US, "%.2f", fteVal),
+                    modifier = Modifier.weight(1f)
+                )
+                MiniMetricChip(
+                    label = "Осень / Весна",
+                    value = String.format(java.util.Locale.US, "%.1f / %.1f", autumnCredits, springCredits),
+                    modifier = Modifier.weight(1f)
+                )
+                MiniMetricChip(
+                    label = "Всего кр.",
+                    value = String.format(java.util.Locale.US, "%.2f", totalCredits),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            HorizontalDivider(
+                color = if (isDark) Color(0x1FFFFFFF) else Color(0x14000000),
+                thickness = 1.dp
+            )
+
+            // Список пар преподавателя из permanent_schedules
+            if (displayedSchedules.isEmpty()) {
+                Text(
+                    text = "Постоянное расписание для вашего профиля пока не опубликовано в веб-админке.",
+                    color = ext.textSecondary,
+                    fontSize = 12.sp
+                )
+            } else {
+                Text(
+                    text = "Расписание занятий (${displayedSchedules.size}) • Нажмите, чтобы открыть на карте",
+                    color = ext.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    displayedSchedules.take(8).forEach { slot ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isDark) Color(0x281E3A70) else Color(0xFFF1F5F9))
+                                .border(1.dp, ext.gold.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                                .clickable { onOpenScheduledSlotOnMap(slot) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "${slot.dayName} • ${slot.timeLabel} • ${slot.sessionBadge}",
+                                    color = ext.gold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = slot.discipline,
+                                    color = ext.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2
+                                )
+                                Text(
+                                    text = "${slot.groupName} • ${slot.effectiveStudents} студ.",
+                                    color = ext.textSecondary,
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ext.gold.copy(alpha = 0.20f))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = slot.roomId,
+                                    color = ext.textPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(
+                color = if (isDark) Color(0x1FFFFFFF) else Color(0x14000000),
+                thickness = 1.dp
+            )
+
+            // Согласование нагрузки (workload_acknowledgments)
+            val ackStatusText = when (acknowledgment?.status) {
+                "CONFIRMED" -> "Статус: Ознакомлен и согласен"
+                "CHANGE_REQUESTED" -> "Статус: Запрос на правку отправлен"
+                "RESOLVED" -> "Статус: Запрос обработан методистом"
+                else -> "Статус согласования: Ожидает подтверждения"
+            }
+            val ackColor = when (acknowledgment?.status) {
+                "CONFIRMED" -> Color(0xFF10B981)
+                "CHANGE_REQUESTED" -> Color(0xFFF59E0B)
+                "RESOLVED" -> Color(0xFF38BDF8)
+                else -> ext.textSecondary
+            }
+
+            Text(
+                text = ackStatusText,
+                color = ackColor,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            if (student.teacherId.isBlank()) {
+                Text(
+                    text = "Для отправки согласования требуется привязка email в разделе «Аккаунты ППС» веб-портала.",
+                    color = ext.textSecondary,
+                    fontSize = 11.sp
+                )
+            } else {
+                if (acknowledgment?.status == "CONFIRMED" && !showCommentField) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x1F10B981))
+                            .border(1.dp, Color(0xFF10B981).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Ознакомлен и согласен",
+                                color = Color(0xFF10B981),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "Изменить",
+                            color = ext.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showCommentField = true }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                } else if (acknowledgment?.status == "CHANGE_REQUESTED" && !showCommentField) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0x1AF59E0B))
+                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.RateReview,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF59E0B),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Запрос отправлен",
+                                    color = Color(0xFFF59E0B),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "Изменить запрос",
+                                color = ext.gold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showCommentField = true }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                        if (acknowledgment.comment.isNotBlank()) {
+                            Text(
+                                text = acknowledgment.comment,
+                                color = ext.textPrimary,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0x2410B981))
+                                .border(1.dp, Color(0xFF10B981), RoundedCornerShape(11.dp))
+                                .clickable {
+                                    onSubmitWorkloadAck("CONFIRMED", "")
+                                    showCommentField = false
+                                    localAckMessage = "Подтверждение нагрузки сохранено"
+                                }
+                                .padding(vertical = 9.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF10B981),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Согласен",
+                                color = Color(0xFF10B981),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0x24F59E0B))
+                                .border(1.dp, Color(0xFFF59E0B), RoundedCornerShape(11.dp))
+                                .clickable {
+                                    showCommentField = !showCommentField
+                                }
+                                .padding(vertical = 9.dp, horizontal = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.RateReview,
+                                contentDescription = null,
+                                tint = Color(0xFFF59E0B),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Запрос на правку",
+                                color = Color(0xFFF59E0B),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                if (showCommentField) {
+                    OutlinedTextField(
+                        value = commentDraft,
+                        onValueChange = { commentDraft = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = {
+                            Text("Комментарий по нагрузке или расписанию...", fontSize = 12.sp)
+                        },
+                        singleLine = false,
+                        maxLines = 3,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ext.gold,
+                            unfocusedBorderColor = ext.gold.copy(alpha = 0.35f),
+                            focusedTextColor = ext.textPrimary,
+                            unfocusedTextColor = ext.textPrimary
+                        )
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(ext.gold)
+                                .clickable(enabled = commentDraft.isNotBlank()) {
+                                    onSubmitWorkloadAck("CHANGE_REQUESTED", commentDraft.trim())
+                                    showCommentField = false
+                                    localAckMessage = "Запрос на правку отправлен"
+                                }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Отправить методисту",
+                                color = Gold950,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(Color(0x2410B981))
+                                .border(1.dp, Color(0xFF10B981), RoundedCornerShape(11.dp))
+                                .clickable {
+                                    onSubmitWorkloadAck("CONFIRMED", "")
+                                    showCommentField = false
+                                    localAckMessage = "Подтверждение нагрузки сохранено"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Согласен",
+                                color = Color(0xFF10B981),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                localAckMessage?.let {
+                    Text(text = it, color = ext.gold, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniMetricChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val ext = SmartCampusTheme.extendedColors
+    val isDark = SmartCampusTheme.isDark
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isDark) Color(0x281E3A70) else Color(0xFFEEF2F8))
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    ) {
+        Column {
+            Text(text = label, color = ext.textSecondary, fontSize = 10.sp)
+            Text(text = value, color = ext.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

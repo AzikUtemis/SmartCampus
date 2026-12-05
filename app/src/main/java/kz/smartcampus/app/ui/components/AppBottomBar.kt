@@ -99,6 +99,7 @@ fun AppBottomBar(
                 Screen.bottomNavItems.forEach { screen ->
                     val isSelected = when (screen) {
                         is Screen.MapBooking -> currentRoute?.startsWith("map_booking") == true
+                        is Screen.Profile -> currentRoute == Screen.Profile.route || currentRoute == Screen.History.route
                         else -> currentRoute == screen.route
                     }
 

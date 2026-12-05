@@ -3,6 +3,7 @@ package kz.smartcampus.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +20,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
@@ -52,6 +57,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kz.smartcampus.app.data.Booking
+import kz.smartcampus.app.data.BookingStatus
+import kz.smartcampus.app.data.BookingTimeUtils
 import kz.smartcampus.app.data.StudentProfile
 import kz.smartcampus.app.data.getInitials
 import kz.smartcampus.app.ui.components.GlassCard
@@ -66,22 +74,41 @@ fun ProfileScreen(
     student: StudentProfile,
     isDarkTheme: Boolean,
     onToggleTheme: (Boolean) -> Unit,
-    onUpdateProfile: (StudentProfile) -> Unit
+    onUpdateProfile: (StudentProfile) -> Unit,
+    bookings: List<Booking> = emptyList(),
+    currentUserId: String? = null,
+    currentTimeMs: Long = BookingTimeUtils.nowMillis(),
+    onCancelBooking: (Booking, onResult: (Result<Unit>) -> Unit) -> Unit = { _, cb -> cb(Result.success(Unit)) },
+    onSignOut: () -> Unit = {}
 ) {
     val ext = SmartCampusTheme.extendedColors
     val isDark = SmartCampusTheme.isDark
     val scrollState = rememberScrollState()
 
     var showEditDialog by remember { mutableStateOf(false) }
+    var showLogoutDialog by remember { mutableStateOf(false) }
     var notificationsEnabled by remember { mutableStateOf(true) }
     var autoCheckInEnabled by remember { mutableStateOf(true) }
+    var selectedHistoryFilter by remember { mutableStateOf("Все") }
+    var isHistoryExpanded by remember { mutableStateOf(true) }
+
+    val filteredHistoryList = remember(bookings, selectedHistoryFilter, currentTimeMs) {
+        when (selectedHistoryFilter) {
+            "Активные" -> bookings.filter { it.isEffectiveActive(currentTimeMs) }
+            "Завершенные" -> bookings.filter {
+                !it.isEffectiveActive(currentTimeMs) && it.status != BookingStatus.CANCELLED
+            }
+            "Отмененные" -> bookings.filter { it.status == BookingStatus.CANCELLED }
+            else -> bookings
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = 20.dp, vertical = 16.dp)
-            .padding(bottom = 85.dp),
+            .padding(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Заголовок
@@ -187,7 +214,126 @@ fun ProfileScreen(
         }
 
         // -------------------------------------------------------------------
-        // 2. Переключатель темы (Navy Blue Dark / Clean Light)
+        // 2. Раздел «История бронирований» (фильтры, история и отмена)
+        // -------------------------------------------------------------------
+        GlassCard(
+            modifier = Modifier.fillMaxWidth(),
+            elevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { isHistoryExpanded = !isHistoryExpanded },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ext.gold.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = null,
+                                tint = ext.gold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column {
+                            Text(
+                                text = "История бронирований",
+                                color = ext.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Всего записей: ${bookings.size} • управление и отмена",
+                                color = ext.textSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    Icon(
+                        imageVector = if (isHistoryExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = ext.gold
+                    )
+                }
+
+                if (isHistoryExpanded) {
+                    // Фильтры (Chips)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf("Все", "Активные", "Завершенные", "Отмененные").forEach { filter ->
+                            val isSelected = filter == selectedHistoryFilter
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) ext.gold
+                                        else if (isDark) Color(0x331E3A70) else Color(0xFFEEF2F8)
+                                    )
+                                    .clickable { selectedHistoryFilter = filter }
+                                    .padding(horizontal = 13.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = filter,
+                                    color = if (isSelected) Gold950 else ext.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+
+                    if (filteredHistoryList.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Записей в этой категории пока нет",
+                                color = ext.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    } else {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            filteredHistoryList.forEach { booking ->
+                                BookingHistoryCard(
+                                    booking = booking,
+                                    currentUserId = currentUserId,
+                                    currentTimeMs = currentTimeMs,
+                                    onCancelBooking = onCancelBooking
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // 3. Переключатель темы (Navy Blue Dark / Clean Light)
         // -------------------------------------------------------------------
         GlassCard(
             modifier = Modifier.fillMaxWidth(),
@@ -327,8 +473,53 @@ fun ProfileScreen(
                         onCheckedChange = { autoCheckInEnabled = it },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Gold950,
-                            checkedTrackColor = ext.gold
                         )
+                    )
+                }
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // 4. Выход из аккаунта (Шығу)
+        // -------------------------------------------------------------------
+        GlassCard(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showLogoutDialog = true },
+            elevation = 6.dp
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0x22EF4444)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
+                        contentDescription = "Шығу / Выход",
+                        tint = Color(0xFFEF4444),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Шығу / Выйти из аккаунта",
+                        color = Color(0xFFEF4444),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Сессияны аяқтап, жүйеден шығу",
+                        color = ext.textSecondary,
+                        fontSize = 11.sp
                     )
                 }
             }
@@ -345,6 +536,47 @@ fun ProfileScreen(
                 fontSize = 11.sp
             )
         }
+    }
+
+    // Диалог подтверждения выхода
+    if (showLogoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDialog = false },
+            containerColor = if (isDark) Color(0xFF0E2248) else Color.White,
+            title = {
+                Text(
+                    text = "Жүйеден шығу",
+                    color = ext.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Аккаунттан шығуды растайсыз ба? Қайта кіру үшін корпоративтік пошта мен құпия сөз қажет болады.",
+                    color = ext.textSecondary,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutDialog = false
+                        onSignOut()
+                    }
+                ) {
+                    Text(
+                        text = "Шығу",
+                        color = Color(0xFFEF4444),
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDialog = false }) {
+                    Text("Болдырмау", color = ext.textSecondary)
+                }
+            }
+        )
     }
 
     // Диалог редактирования профиля
