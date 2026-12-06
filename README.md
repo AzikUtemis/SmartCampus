@@ -1,96 +1,32 @@
+[Русский](README.md) | [Қазақша](README.kk.md) | [English](README.en.md)
+
 # SmartCampus
 
-**Hybrid Smart Campus Platform** combining a native Android mobile app, a React Web Admin & Teacher Portal, and an isolated Python OR-Tools CP-SAT scheduling & workload optimization microservice.
+**Гибридная платформа умного кампуса ЕНУ:** нативное Android-приложение, веб-портал методиста и преподавателя, а также изолированный Python-микросервис оптимизации расписания и педнагрузки.
 
-Built for university campus operations (ENU): real-time room booking & floor maps, automated conflict-free timetable generation, academic workload calculation, and an AI campus assistant.
+## Живой деплой
 
----
+- **Веб-портал (Admin & Teacher):** https://smart-campus-777.web.app
+- **Cloud API Health (Render):** https://smartcampus-scheduler-api.onrender.com/health
 
-## Live Deployment
+> Примечание: микросервис работает на бесплатном тарифе Render и просыпается за ~30–50 секунд при первом запросе. В веб-портале отображается индикатор пробуждения.
 
-- **Web Portal (Admin & Teacher):** https://smart-campus-777.web.app
-- **Scheduler API Health Check:** https://smartcampus-scheduler-api.onrender.com/health
+## Гибридная архитектура
 
-> Note: The Python microservice runs on Render's free tier and automatically wakes up on the first request (~30–50s cold start). The Web Portal displays a live wake-up indicator while connecting.
+- **Firebase (Auth, Cloud Firestore, Hosting, App Check, AI Logic):** обеспечивает real-time синхронизацию между Android и Web, атомарные транзакции бронирования аудиторий (`bookings` / `room_slots`), ролевую модель безопасности (`ADMIN`, `TEACHER`, `STUDENT`) и AI-ассистента (`gemini-3.5-flash-lite`).
+- **Render (FastAPI, OR-Tools CP-SAT, openpyxl):** изолирует тяжёлый разбор Excel-книг кафедры, расчёт кредитной нагрузки ППС, двухэтапное бесконфликтное составление расписания (CP-SAT) и экспорт официальных `.xlsx` отчётов.
 
----
+## Ключевые модули и стек
 
-## Hybrid Architecture
+| Модуль | Назначение | Стек технологий |
+| :--- | :--- | :--- |
+| `app/` | Интерактивная карта аудиторий, бронирование, QR check-in/out, кабинет ППС, AI-чат | Kotlin, Jetpack Compose, Material 3, Firebase SDK, CameraX, ML Kit |
+| `admin-web/` | Импорт Excel, расчёт ставок ППС, запуск CP-SAT, управление аудиториями и согласованием нагрузки | React, TypeScript, Vite, Tailwind CSS, Firebase Web SDK (`onSnapshot`) |
+| `scheduler-api/` | Парсинг/экспорт `.xlsx`, пересчёт кредитов, двухэтапный CP-SAT солвер | Python 3.11, FastAPI, Google OR-Tools (CP-SAT), Pydantic, `openpyxl` |
 
-SmartCampus intentionally separates **real-time operational state** from **heavy combinatorial optimization**:
+## Локальный запуск
 
-```
-+-----------------------+        Real-time Sync        +-------------------------------+
-|   Android App         | <--------------------------> |   Firebase                    |
-|   Kotlin + Compose    |                              |   - Auth & App Check          |
-+-----------------------+                              |   - Cloud Firestore + Rules   |
-                                                       |   - Hosting (Web Portal)      |
-+-----------------------+        Real-time Sync        |   - Firebase AI Logic         |
-|   Web Portal          | <--------------------------> +-------------------------------+
-|   React + TypeScript  |
-+-----------------------+
-            |
-            | HTTPS REST (Excel import/export, CP-SAT solve, credit recalculation)
-            v
-+-----------------------+
-|   Scheduler API       |   Render.com (Python 3.11)
-|   FastAPI + OR-Tools  |   2-stage CP-SAT solver + openpyxl
-+-----------------------+
-```
-
-**Why Firebase + Render?**
-- **Firebase (Auth, Firestore, Hosting)** handles low-latency real-time synchronization across Android and Web clients, atomic slot-locking transactions (`bookings` / `room_slots`), and role-based security rules (`ADMIN`, `TEACHER`, `STUDENT`).
-- **Render (FastAPI + OR-Tools CP-SAT)** isolates CPU/memory-intensive Excel parsing, university credit-norm calculations, `.xlsx` report generation, and constraint-programming timetable optimization outside client devices and serverless timeouts.
-
----
-
-## Tech Stack
-
-- **Android (`app/`):** Kotlin, Jetpack Compose, Material 3, Firebase Auth, Cloud Firestore, Firebase App Check, Firebase AI Logic (`gemini-3.5-flash-lite` streaming), CameraX + ML Kit QR Check-In/Check-Out.
-- **Web Portal (`admin-web/`):** React 19, TypeScript, Vite, Tailwind CSS, Firebase Web SDK (`onSnapshot` real-time sync), Lucide Icons.
-- **Optimization Microservice (`scheduler-api/`):** Python 3.11, FastAPI, Google OR-Tools (CP-SAT 2-stage solver), Pydantic, `openpyxl`.
-- **Infrastructure & Security:** Firebase Hosting, Render Blueprint (`render.yaml`), Firestore Security Rules (`firestore.rules`).
-
----
-
-## Key Features
-
-1. **Real-Time Interactive Campus Map & Booking (Android)**
-   - Live floor plans across 3 buildings (`MAIN`, `FIT`, `LIBRARY`) synced with Firestore `rooms` and `permanent_schedules`.
-   - Distinct room states: **Free**, **Personal Booking**, **Open Booking (Ашық бронь)**, **Scheduled Class**, and **Under Maintenance** (`isActive == false`).
-   - Atomic Firestore transactions enforcing hourly slot locks, student weekly quotas, teacher 1–3 hour limits, and QR door check-in/check-out.
-
-2. **Conflict-Free Timetable Generation (OR-Tools CP-SAT)**
-   - Parses multi-sheet department Excel workbooks (`openpyxl`) into staff, workload items, and weekly sessions.
-   - 2-stage CP-SAT decomposition: minimizes teacher/student schedule gaps first, then assigns optimal rooms (matching capacity, computer labs, and minimizing building switches).
-   - Publishes semester timetables directly to Firestore `permanent_schedules`.
-
-3. **Teacher Portal & Workload Acknowledgment (Web + Android)**
-   - Email-based invite activation (`teacher_invites/{email}`) upgrades accounts safely to `TEACHER` under Firestore security rules.
-   - Teachers view personal schedules, credit breakdowns, and submit acknowledgments (`CONFIRMED` / `CHANGE_REQUESTED`) with live `onSnapshot` updates in the Admin Portal and a "Mark Resolved" (`RESOLVED`) workflow for department staff.
-
-4. **Privacy-Safe Campus AI Assistant (Android)**
-   - Deterministic room search engine checks live `bookings`, `permanent_schedules`, and `isActive` status before formatting compact, PII-free context for Gemini streaming responses with deep-link room cards.
-
----
-
-## Repository Structure
-
-```
-SmartCampus/
-├── app/                # Native Android application (Kotlin + Jetpack Compose)
-├── admin-web/          # React + TypeScript Admin & Teacher Web Portal
-├── scheduler-api/      # FastAPI + OR-Tools CP-SAT microservice & Excel engine
-├── firestore.rules     # Role-based Firestore security rules & booking invariants
-├── firebase.json       # Firebase Hosting & Firestore configuration
-└── render.yaml         # Render.com deployment blueprint for scheduler-api
-```
-
----
-
-## Local Development
-
-### 1. Scheduler API (`scheduler-api/`)
+### 1. Python-микросервис (`scheduler-api/`)
 ```powershell
 cd scheduler-api
 python -m venv .venv
@@ -99,13 +35,16 @@ pip install -r requirements.txt
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-### 2. Web Portal (`admin-web/`)
+### 2. Веб-портал (`admin-web/`)
 ```powershell
 cd admin-web
-cp .env.example .env.local   # Add Firebase config & VITE_SCHEDULER_API_URL
+cp .env.example .env.local   # Укажите ключи Firebase и VITE_SCHEDULER_API_URL
 npm install
 npm run dev
 ```
 
-### 3. Android App (`app/`)
-Open the root directory in Android Studio, add `app/google-services.json`, and run on an Android device or emulator (`.\gradlew.bat assembleDebug testDebugUnitTest`).
+### 3. Android-приложение (`app/`)
+Откройте корень проекта в Android Studio, добавьте `app/google-services.json` и запустите сборку и тесты:
+```powershell
+.\gradlew.bat assembleDebug testDebugUnitTest
+```
