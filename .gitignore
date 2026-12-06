@@ -20,3 +20,5 @@ scheduler-api/output/
 admin-web/node_modules/
 admin-web/dist/
 admin-web/.env.local
+admin-web/.env.production
+.firebase/
